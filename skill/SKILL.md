@@ -25,10 +25,14 @@ Run from inside the repo (a worktree is fine):
 
 It prints a folder `$OUT`. Read `$OUT/stats.txt` and `$OUT/changed-files.txt`.
 
-- If `$OUT/context.md` says `No reviewable changes.`, tell the user and stop.
-- deepreview skips `*.md`, `*.json`, `*.yaml`, `*.yml`, lock files and images, and gives no
-  caller context for code outside functions (ExUnit `test` blocks, `.heex` templates, config).
-  Note those files from `changed-files.txt`: the reviewer still sees them through the diff.
+- If `context.sh` exits non-zero, show the user its error output and stop.
+- If `$OUT/context.md` says `No reviewable changes.`, tell the user, list any skipped files
+  from `changed-files.txt`, and stop.
+- deepreview leaves `*.md`, `*.json`, `*.yaml`, `*.yml`, lock files and images out of
+  `context.md` entirely, and gives no caller context for code outside functions (ExUnit
+  `test` blocks, `.heex` templates, config). Note those files from `changed-files.txt`: the
+  reviewer reads the skipped ones with `git diff <base> -- <file>` where they matter
+  (config, workflows, Helm values, specs).
 
 Count the changed functions in `stats.txt` (the indented lines). Up to 15: one reviewer.
 More than 15: two reviewers, each given half of the changed files (keep a module and its
@@ -55,6 +59,8 @@ ignore those.
 If the repo has a spec or design doc for this change among the changed files, read it for
 intent, and do not report a limit it explicitly accepts.
 Changed files: <contents of changed-files.txt>
+Files of skipped types (md, json, yaml, lock files) are not in context.md; read their
+diff with `git diff <base> -- <file>` when they can affect behaviour.
 <when splitting: Focus on these files: <your half>. The others are reviewed separately;
 read them only where your files interact with them.>
 

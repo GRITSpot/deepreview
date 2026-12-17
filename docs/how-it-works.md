@@ -14,7 +14,8 @@ git diff ──► changed functions ──► graph lookup (callers · callees 
 
 ## 1. Index (local, free)
 
-`deepreview.py` walks the repository's tracked files and runs tree-sitter "tags" queries
+`deepreview.py` walks the repository's files (tracked, plus untracked ones that aren't
+gitignored) and runs tree-sitter "tags" queries
 on each. That gives every definition (functions, methods, modules) with its line range,
 and every call site by name. The result is cached in `.deepreview/index-cache.json`,
 keyed by file mtime, so later runs only re-parse what changed. The folder contains its
@@ -25,14 +26,18 @@ Python, TypeScript/JavaScript, Go, Ruby, Java, Rust and more. Files without a qu
 example `.heex` templates) appear only in the diff.
 
 Skipped by default: lock files, minified and generated files, `dist/`, `build/`,
-`vendor/`, `node_modules/`, `*.md`, `*.json`, `*.yaml`, `*.yml`. The skill also skips
-images, audio and fonts.
+`vendor/` and `node_modules/` at the repository root, `*.md`, `*.json`, `*.yaml`, `*.yml`.
+The skill also skips images, audio and fonts. Skipped files are left out of the context
+entirely, diff included; the skill lists them in `changed-files.txt` and the reviewer
+reads their diff with git when they matter.
 
 ## 2. Diff and changed functions
 
-The base is the merge-base of your branch with the default branch (`origin/HEAD`, falling
-back to `origin/main`), so commits that landed on main after you branched are not
-reviewed. Uncommitted and untracked files are included.
+The base is the merge-base of your branch with the default branch (the first of
+`origin/HEAD`, `origin/main`, `origin/master`, `main`, `master` that exists), so commits
+that landed on main after you branched are not reviewed. A base you name is also turned
+into a merge-base. Uncommitted and untracked files are included; deleted files appear in
+the diff and are listed as deleted.
 
 Each changed line range is mapped to the innermost definition that contains it. Changes
 outside any definition become "loose hunks".
@@ -48,8 +53,9 @@ For every changed function, the context holds:
 - **similar functions**: definitions whose names share tokens with it, so the reviewer
   can see what sibling code does (validation, broadcasts, error handling).
 
-Plus the full diff with 5 lines of context, and `REVIEW_RULES.md` from the repository
-root if there is one. The context is capped at about 45k tokens.
+Plus the diff with 5 lines of context (cut at 60,000 characters, with a note saying so),
+and `REVIEW_RULES.md` from the repository root if there is one. The context is capped at
+about 45k tokens; functions that don't fit are named so the reviewer can read them.
 
 ## 4. Review
 
@@ -67,8 +73,8 @@ gives it four passes in order:
 The reviewer can read and grep the repository beyond the context. It returns at most 8
 candidates as JSON, each with the evidence lines.
 
-The standalone CLI runs the same four concerns as four parallel API calls ("lenses")
-sharing a prompt-cached context.
+The standalone CLI runs the same four concerns as four API calls ("lenses") sharing a
+prompt-cached context: the first one writes the cache, the other three then run in parallel.
 
 ## 5. Verify
 

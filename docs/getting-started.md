@@ -2,9 +2,9 @@
 
 ## What you need
 
-- macOS or Linux with `git` and `python3` (3.10 or newer)
+- macOS or Linux with `git` and Python 3.10 or newer (on macOS: `brew install python`;
+  the system `python3` 3.9 is too old)
 - [Claude Code](https://claude.com/claude-code), for the skill
-- `ripgrep`: the installer adds it with Homebrew when it is missing
 
 No Anthropic API key is needed for the skill. The review runs as subagents in your
 Claude Code session and counts against your Claude plan.
@@ -23,7 +23,8 @@ The installer:
 
 1. creates `~/tools/deepreview/.venv` with `tree-sitter` and `tree-sitter-language-pack`;
 2. links `~/.claude/skills/deepreview` to `~/tools/deepreview/skill`. An existing folder
-   at that path is moved to `deepreview.bak.<timestamp>` first.
+   at that path is moved to `~/.claude/skill-backups/deepreview.<timestamp>` first, outside
+   the skills folder, so Claude Code doesn't load two deepreview skills.
 
 You can clone anywhere: the skill finds its checkout through the symlink. To point it at
 another checkout, set `DEEPREVIEW_HOME`.
@@ -77,7 +78,7 @@ When there are findings, Claude asks whether to fix them. Nothing is edited unti
 | You say | What happens |
 |---|---|
 | `deepreview` | review the current branch + uncommitted changes against the merge-base with the default branch |
-| `deepreview against <ref>` | use `<ref>` as the base, e.g. for a PR into a release branch |
+| `deepreview against <ref>` | diff against the merge-base of `<ref>` and your branch, e.g. for a PR into a release branch |
 | `deepreview with diagram` | also draw the flow of the change; changed steps in purple, a step with a finding outlined in red |
 
 To review a merged or someone else's PR, check its head out in a worktree and point the

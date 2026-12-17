@@ -11,7 +11,7 @@ You can run it two ways:
 |---|---|---|
 | Needs an Anthropic API key | no: runs on your Claude plan | yes |
 | How you start it | say "deepreview" in Claude Code | `python deepreview.py` |
-| Reviewers | 1 reviewer (2 for big changes) + 1 verifier, as subagents | 4 parallel "lenses" + verifier via the API |
+| Reviewers | 1 reviewer (2 for big changes) + 1 verifier, as subagents | 4 "lenses" + verifier via the API |
 | Good for | reviewing your branch before you push | CI on every PR, other editors and agents |
 
 Both use the same local step: a tree-sitter index of the repository, built on your
@@ -29,9 +29,9 @@ git clone git@github.com:GRITSpot/deepreview.git ~/tools/deepreview
 ~/tools/deepreview/install.sh
 ```
 
-This needs `git` and `python3`. It installs `ripgrep` with Homebrew if it is missing,
-creates `.venv` in the checkout, and links the skill into `~/.claude/skills/deepreview`.
-If you already had a folder there, it is moved to a `.bak.<timestamp>` folder first.
+This needs `git` and Python 3.10 or newer. It creates `.venv` in the checkout and links
+the skill into `~/.claude/skills/deepreview`. If you already had a folder there, it is
+moved to `~/.claude/skill-backups/` first.
 
 **2. Check it**
 

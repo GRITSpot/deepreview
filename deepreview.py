@@ -91,6 +91,14 @@ def sh(args: list[str], cwd: str | None = None, check: bool = True) -> str:
     return r.stdout
 
 
+GIT_DIFF = ["git", "-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff",
+            "--src-prefix=a/", "--dst-prefix=b/"]
+
+
+def git_files(root: Path, *args: str) -> list[str]:
+    return [f for f in sh(["git", "ls-files", "-z", *args], cwd=str(root)).split("\0") if f]
+
+
 def est_tokens(text: str) -> int:
     return int(len(text) / 3.5)
 
@@ -208,13 +216,16 @@ class Index:
         except Exception:
             cache = {}
         new_cache = {}
-        files = [f for f in sh(["git", "ls-files"], cwd=str(self.root)).splitlines() if not self.excluded(f)]
+        files = [f for f in dict.fromkeys(git_files(self.root, "--cached", "--others", "--exclude-standard"))
+                 if not self.excluded(f)]
         parsed = 0
         for f in files:
             p = self.root / f
             try:
                 st = p.stat()
             except OSError:
+                continue
+            if not p.is_file():
                 continue
             sig = f"{st.st_mtime_ns}:{st.st_size}"
             entry = cache.get(f)
@@ -262,14 +273,18 @@ class Index:
 
 def changed_ranges(root: Path, base: str, include_worktree: bool) -> dict[str, list[tuple[int, int]]]:
     rng = [base] if include_worktree else [f"{base}...HEAD"]
-    out = sh(["git", "diff", "-U0", "--no-color", "--no-ext-diff", *rng], cwd=str(root))
+    out = sh([*GIT_DIFF, "-U0", *rng], cwd=str(root))
     files: dict[str, list[tuple[int, int]]] = {}
-    cur = None
+    cur = old = None
     for line in out.splitlines():
-        if line.startswith("+++ "):
-            cur = None if line.strip() == "+++ /dev/null" else line[6:] if line.startswith("+++ b/") else line[4:]
+        if line.startswith("--- "):
+            old = header_path(line[4:], "a/")
+        elif line.startswith("+++ "):
+            cur = header_path(line[4:], "b/")
             if cur:
                 files.setdefault(cur, [])
+            elif old:
+                files.setdefault(old, [])  # deleted file: no new lines, still part of the change
         elif line.startswith("@@") and cur:
             m = re.search(r"\+(\d+)(?:,(\d+))?", line)
             if m:
@@ -277,15 +292,30 @@ def changed_ranges(root: Path, base: str, include_worktree: bool) -> dict[str, l
                 files[cur].append((s, s + max(n, 1) - 1))
     # untracked new files count as fully changed when reviewing the worktree
     if include_worktree:
-        for f in sh(["git", "ls-files", "--others", "--exclude-standard"], cwd=str(root)).splitlines():
+        for f in git_files(root, "--others", "--exclude-standard"):
             n = len((root / f).read_text(errors="replace").splitlines()) if (root / f).is_file() else 0
             files[f] = [(1, max(n, 1))]
     return files
 
 
+def header_path(raw: str, prefix: str) -> str | None:
+    raw = raw.rstrip("\n").removesuffix("\t")
+    if raw == "/dev/null":
+        return None
+    if raw.startswith('"') and raw.endswith('"'):
+        raw = raw[1:-1].encode().decode("unicode_escape").encode("latin-1").decode("utf-8", "replace")
+    return raw[len(prefix):] if raw.startswith(prefix) else raw
+
+
 def full_diff(root: Path, base: str, include_worktree: bool, files: list[str]) -> str:
     rng = [base] if include_worktree else [f"{base}...HEAD"]
-    return sh(["git", "diff", "-U5", "--no-color", "--no-ext-diff", *rng, "--", *files], cwd=str(root))
+    out = sh([*GIT_DIFF, "-U5", *rng, "--", *files], cwd=str(root)) if files else ""
+    if include_worktree:
+        untracked = set(git_files(root, "--others", "--exclude-standard"))
+        for f in files:
+            if f in untracked:
+                out += sh([*GIT_DIFF, "--no-index", "--", "/dev/null", f], cwd=str(root), check=False)
+    return out
 
 
 # ----------------------------------------------------------------------------- 3. context
@@ -308,6 +338,8 @@ def build_units(idx: Index, ranges: dict[str, list[tuple[int, int]]]) -> tuple[l
             continue
         fdefs = [d for d in idx.defs_in(f) if d.kind in Index.FUNC_KINDS]
         hit: dict[str, Def] = {}
+        if not rs:
+            loose.append(f"{f}: deleted")
         for s, e in rs:
             cands = [d for d in fdefs if d.start <= e and s <= d.end]
             if not cands:
@@ -359,7 +391,11 @@ def render_context(idx: Index, units: list[Unit], diff: str, loose: list[str], r
     parts = []
     if rules:
         parts.append(f"<team_review_rules>\n{rules.strip()}\n</team_review_rules>")
-    parts.append(f"<diff>\n{diff[:60_000]}\n</diff>")
+    max_diff = 60_000
+    shown = diff if len(diff) <= max_diff else (
+        diff[:max_diff] + f"\n... diff truncated at {max_diff:,} of {len(diff):,} characters; "
+                          "read the remaining changed files with the tools")
+    parts.append(f"<diff>\n{shown}\n</diff>")
     budget = max_chars - sum(len(p) for p in parts)
     seen: set[str] = set()
     for u in units:
@@ -468,6 +504,20 @@ def run_tool(root: Path, name: str, args: dict) -> str:
     return "error: unknown tool"
 
 
+def retryable(ex: Exception) -> bool:
+    status = getattr(ex, "status_code", None)
+    if status is not None:
+        return status == 429 or status >= 500
+    return type(ex).__name__ in ("APIConnectionError", "APITimeoutError")
+
+
+def confidence(item: dict) -> int:
+    try:
+        return int(float(str(item.get("confidence", 0)).rstrip("%")))
+    except ValueError:
+        return 0
+
+
 def extract_json(text: str):
     m = re.search(r"```(?:json)?\s*(.*?)```", text, re.S)
     raw = m.group(1) if m else text
@@ -493,10 +543,12 @@ class LLM:
         messages = [{"role": "user", "content": task}]
         for turn in range(self.max_tool_turns + 1):
             final_turn = turn == self.max_tool_turns
-            kw = {"tools": TOOLS} if tools and not final_turn else {}
-            if final_turn and tools:
-                messages.append({"role": "user", "content": "Tool budget used up. Give your final answer now."}) \
-                    if messages[-1]["role"] == "assistant" else None
+            kw = {"tools": TOOLS} if tools else {}
+            if tools and final_turn:
+                kw["tool_choice"] = {"type": "none"}
+                last = messages[-1]["content"]
+                if isinstance(last, list):
+                    last.append({"type": "text", "text": "Tool budget used up. Give your final answer now."})
             # rolling cache breakpoint on the newest tool results, so later turns re-read history cheaply
             for m in messages:
                 if isinstance(m["content"], list):
@@ -511,8 +563,8 @@ class LLM:
                     resp = self.client.messages.create(model=model, max_tokens=max_tokens, system=sys_blocks,
                                                        messages=messages, **kw)
                     break
-                except Exception as ex:  # rate limit / overload: back off
-                    if attempt == 3:
+                except Exception as ex:
+                    if attempt == 3 or not retryable(ex):
                         raise
                     time.sleep(2 ** attempt * 3)
             self.usage.add(model, resp.usage)
@@ -561,7 +613,7 @@ Return ONLY the diagram in a ```mermaid block, then one sentence (<=30 words) su
 
 def review(args, root: Path, context: str, usage: Usage, complex_change: bool) -> tuple[list[dict], str]:
     llm = LLM(root, usage, args.max_tool_turns)
-    lenses = [l for l in args.lenses.split(",") if l in LENSES]
+    lenses = [l.strip() for l in args.lenses.split(",") if l.strip() in LENSES]
 
     def run_lens(name: str) -> list[dict]:
         task = f"Review lens: {LENSES[name]}\n\n{FINDING_FORMAT}"
@@ -583,16 +635,28 @@ def review(args, root: Path, context: str, usage: Usage, complex_change: bool) -
     candidates: list[dict] = []
     # first lens alone so it writes the prompt cache; the rest then read it (~95% cheaper input)
     first, rest = lenses[0], lenses[1:]
-    candidates += run_lens(first)
+    failed = 0
+    try:
+        candidates += run_lens(first)
+    except Exception as e:
+        failed += 1
+        print(f"[review] lens {first} failed: {e}", file=sys.stderr)
     with cf.ThreadPoolExecutor(max_workers=6) as ex:
-        futs = [ex.submit(run_lens, l) for l in rest]
+        futs = {ex.submit(run_lens, l): l for l in rest}
         dfut = ex.submit(run_diagram) if complex_change and not args.no_diagram else None
-        for f in futs:
+        for f, name in futs.items():
             try:
                 candidates += f.result()
             except Exception as e:
-                print(f"[review] lens failed: {e}", file=sys.stderr)
-        diagram = dfut.result() if dfut else ""
+                failed += 1
+                print(f"[review] lens {name} failed: {e}", file=sys.stderr)
+        try:
+            diagram = dfut.result() if dfut else ""
+        except Exception as e:
+            print(f"[review] diagram failed: {e}", file=sys.stderr)
+            diagram = ""
+    if failed == len(lenses):
+        sys.exit("every review lens failed; see the errors above")
     if args.verbose:
         print(f"[review] {len(candidates)} candidate findings from {len(lenses)} lenses in {time.time() - t0:.0f}s",
               file=sys.stderr)
@@ -602,10 +666,14 @@ def review(args, root: Path, context: str, usage: Usage, complex_change: bool) -
         c["id"] = i
     task = ("Candidate findings:\n```json\n" + json.dumps(candidates, indent=1) + "\n```\n\n" + VERIFY_FORMAT)
     out = llm.agent(args.verify_model, SYSTEM_VERIFY, context, task, max_tokens=6000)
-    kept = extract_json(out) or []
-    kept = [k for k in kept if isinstance(k, dict) and int(k.get("confidence", 0)) >= args.min_confidence]
+    kept = extract_json(out)
+    if not isinstance(kept, list):
+        print("[verify] could not read the verifier's answer; reporting the unverified candidates", file=sys.stderr)
+        kept = [{**c, "confidence": "unverified"} for c in candidates]
+    else:
+        kept = [k for k in kept if isinstance(k, dict) and confidence(k) >= args.min_confidence]
     sev = {"high": 0, "medium": 1, "low": 2}
-    kept.sort(key=lambda k: (sev.get(k.get("severity"), 3), -int(k.get("confidence", 0))))
+    kept.sort(key=lambda k: (sev.get(k.get("severity"), 3), -confidence(k)))
     if args.verbose:
         print(f"[verify] kept {len(kept)}/{len(candidates)}", file=sys.stderr)
     return kept, diagram
@@ -662,7 +730,9 @@ def estimate(args, context: str, n_lenses: int, complex_change: bool) -> str:
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--repo", default=".", help="repository root")
-    ap.add_argument("--base", default=None, help="base ref (default: origin/main, main or master)")
+    ap.add_argument("--base", default=None,
+                    help="base ref; worktree mode diffs against its merge-base with HEAD "
+                         "(default: origin/HEAD, origin/main, origin/master, main or master)")
     ap.add_argument("--committed-only", action="store_true", help="ignore uncommitted changes (CI mode)")
     ap.add_argument("--model", default=os.environ.get("DEEPREVIEW_MODEL", DEFAULT_MODEL))
     ap.add_argument("--verify-model", default=os.environ.get("DEEPREVIEW_VERIFY_MODEL", DEFAULT_VERIFY_MODEL))
@@ -685,14 +755,20 @@ def main():
     root = Path(sh(["git", "rev-parse", "--show-toplevel"], cwd=args.repo).strip())
     base = args.base
     if not base:
-        for cand in ("origin/main", "origin/master", "main", "master"):
+        for cand in ("origin/HEAD", "origin/main", "origin/master", "main", "master"):
             if subprocess.run(["git", "rev-parse", "--verify", "-q", cand], cwd=root, capture_output=True).returncode == 0:
                 base = cand
                 break
-        if base and not args.committed_only:
-            base = sh(["git", "merge-base", base, "HEAD"], cwd=str(root)).strip()
     if not base:
         sys.exit("could not find a base branch; pass --base")
+    if not args.committed_only:
+        try:
+            base = sh(["git", "merge-base", base, "HEAD"], cwd=str(root)).strip()
+        except RuntimeError:
+            sys.exit(f"no merge-base between {base} and HEAD (shallow clone?); fetch more history or pass a commit")
+    lenses = [l.strip() for l in args.lenses.split(",") if l.strip() in LENSES]
+    if not lenses:
+        sys.exit(f"--lenses: none of {args.lenses!r} is one of {', '.join(LENSES)}")
 
     idx = Index(root, DEFAULT_EXCLUDES + args.exclude, args.verbose).build()
     ranges = changed_ranges(root, base, not args.committed_only)
@@ -718,8 +794,7 @@ def main():
     if args.dry_run:
         if args.show_context:
             print(context)
-        n = len([l for l in args.lenses.split(",") if l in LENSES])
-        print(estimate(args, context, n, complex_change), file=sys.stderr)
+        print(estimate(args, context, len(lenses), complex_change), file=sys.stderr)
         return
 
     usage = Usage()

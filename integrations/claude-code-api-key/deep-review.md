@@ -1,10 +1,10 @@
 ---
 description: Deep, graph-context review of the current branch (callers, callees, similar code), then fix confirmed bugs
-allowed-tools: Bash(python3:*), Bash(git:*), Read, Grep, Glob, Edit
+allowed-tools: Bash(*/.venv/bin/python:*), Bash(git:*), Read, Grep, Glob, Edit
 ---
 Run the deep reviewer on the current changes:
 
-!`python3 "${DEEPREVIEW_PATH:-$HOME/tools/deepreview/deepreview.py}" --out /tmp/deepreview.md --json /tmp/deepreview.json -v; echo "exit=$?"`
+!`"${DEEPREVIEW_HOME:-$HOME/tools/deepreview}/.venv/bin/python" -I "${DEEPREVIEW_HOME:-$HOME/tools/deepreview}/deepreview.py" --out /tmp/deepreview.md --json /tmp/deepreview.json -v; echo "exit=$?"`
 
 Then read /tmp/deepreview.md and /tmp/deepreview.json.
 
