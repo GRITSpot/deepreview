@@ -55,7 +55,7 @@ docs, or speculative "consider adding tests". Do not edit any file.
 Read <OUT>/intent.md first: what the change says it does (PR title and description, commit
 messages). Then <OUT>/context.md: the diff (against <base>), each changed function, its
 callers, its callees and similar functions from elsewhere in the codebase. Then
-<OUT>/config.diff if it is not empty: changed YAML, JSON, Helm and other config.
+<OUT>/config.diff if it is not empty: changed YAML, JSON and Helm template files.
 Callers are matched by name: for common callback names (handle_event, handle_info,
 handle_call, mount, render, call, run) the listed callers are mostly unrelated modules;
 ignore those.

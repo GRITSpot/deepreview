@@ -69,7 +69,7 @@ mv "$out/stats.tmp" "$out/stats.txt"
 
 is_config() {
   case "${1##*/}" in
-    *.lock | *lock.json | *-lock.yaml | *-lock.yml) return 1 ;;
+    *.lock | *-lock.json | *-lock.yaml | *-lock.yml) return 1 ;;
     *.yaml | *.yml | *.json | *.tpl) return 0 ;;
   esac
   return 1
@@ -101,9 +101,13 @@ cap() {  # cap <file> <chars> <what>
 }
 cap "$out/config.diff" 80000 "config diff; read the rest with git diff"
 
-# gh can stall on a slow network; macOS has no timeout(1), perl's alarm does the same.
+# gh can stall on a slow network and macOS has no timeout(1). gh is a Go program and
+# ignores SIGALRM, so perl forks it and sends TERM at the deadline.
 gh_quiet() {
-  GH_PROMPT_DISABLED=1 perl -e 'alarm 15; exec @ARGV' gh "$@" 2>/dev/null || true
+  GH_PROMPT_DISABLED=1 perl -e '
+    $p = fork; if (!$p) { exec @ARGV or exit 127 }
+    $SIG{ALRM} = sub { kill "TERM", $p; exit 124 }; alarm 15;
+    waitpid $p, 0; exit($? >> 8)' gh "$@" 2>/dev/null || true
 }
 {
   pr=""
@@ -123,6 +127,10 @@ gh_quiet() {
   echo "## Commit messages"
   echo
   git log --reverse --max-count=50 --format='- %s%n%w(0,2,2)%b' "$base..HEAD"
+  commits=$(git rev-list --count "$base..HEAD")
+  if [ "$commits" -gt 50 ]; then
+    echo "... the $((commits - 50)) oldest of $commits commits are left out; read them with git log"
+  fi
 } > "$out/intent.md"
 cap "$out/intent.md" 20000 "intent"
 
