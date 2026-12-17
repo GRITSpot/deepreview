@@ -19,8 +19,9 @@ the installer again. On Debian or Ubuntu, a failing `python3 -m venv` needs the
 `python3-venv` package.
 
 **`No reviewable changes.`**
-Only Markdown, lock files or images changed, or nothing changed against the base. Config-only
-changes (YAML, JSON, Helm) are still reviewed, from `config.diff`. Check `changed-files.txt`
+Only skipped files changed (Markdown, lock files, images, likely secrets such as `.env*`,
+generated or vendored files), or nothing changed against the base. Config-only changes
+(YAML, JSON, Helm templates) are still reviewed, from `config.diff`. Check `changed-files.txt`
 and the base line in it.
 
 **The review includes changes I didn't make.**

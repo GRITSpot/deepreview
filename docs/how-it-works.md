@@ -27,10 +27,11 @@ example `.heex` templates) appear only in the diff.
 
 Skipped by default: lock files, minified and generated files, `dist/`, `build/`,
 `vendor/` and `node_modules/` at the repository root, `*.md`, `*.json`, `*.yaml`, `*.yml`,
-and likely secrets (`.env*`, `*.pem`, `*.key`, `*.p12`).
-The skill also skips images, audio and fonts. Skipped files are left out of the context
-entirely, diff included; the skill lists them in `changed-files.txt` and the reviewer
-reads their diff with git when they matter.
+Helm `*.tpl` templates, and likely secrets (`.env*`, `*.pem`, `*.key`, `*.p12`).
+The skill also skips images, audio and fonts. Skipped files are left out of `context.md`;
+the skill lists them in `changed-files.txt`. The diff of changed YAML, JSON and Helm
+template files goes to `config.diff`, and the reviewer reads other skipped files with git
+when they matter.
 
 ## 2. Diff and changed functions
 

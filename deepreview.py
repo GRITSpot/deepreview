@@ -51,7 +51,7 @@ PRICES = {
 DEFAULT_EXCLUDES = [
     "*.lock", "*lock.json", "*.min.js", "*.map", "*.snap", "*.svg", "*.pb.go", "*_pb2.py",
     "*.generated.*", "dist/*", "build/*", "vendor/*", "node_modules/*", "*.md", "*.json", "*.yaml", "*.yml",
-    ".env*", "*/.env*", "*.pem", "*.key", "*.p12",
+    ".env*", "*/.env*", "*.pem", "*.key", "*.p12", "*.tpl",
 ]
 MAX_UNTRACKED_BYTES = 200_000
 

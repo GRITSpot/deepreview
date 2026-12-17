@@ -6,7 +6,7 @@
 #   context.md        diff + changed functions with callers, callees, similar code
 #   stats.txt         what was found per function
 #   changed-files.txt every changed file, including types deepreview skips
-#   config.diff       the diff of changed config files (YAML, JSON, TOML, Helm templates), which context.md leaves out
+#   config.diff       the diff of changed YAML, JSON and Helm template files, which context.md leaves out
 #   intent.md         what the change says it does: the PR title and description if gh finds one, and the commit messages
 set -euo pipefail
 
@@ -67,38 +67,51 @@ mv "$out/stats.tmp" "$out/stats.txt"
   git -c core.quotePath=false ls-files --others --exclude-standard | sed 's/^/??	/'
 } > "$out/changed-files.txt"
 
-config_globs=('*.yaml' '*.yml' '*.json' '*.toml' '*.tpl' '*.tf' '*.ini' '*.conf' '*.properties')
-config_files=()
-while IFS= read -r f; do
-  case "$f" in *lock*) continue ;; esac
-  for g in "${config_globs[@]}"; do
-    # shellcheck disable=SC2254
-    case "$f" in $g) config_files+=("$f"); break ;; esac
-  done
-done < <(git -c core.quotePath=false diff --name-only "$base"; git -c core.quotePath=false ls-files --others --exclude-standard)
-: > "$out/config.diff"
-if [ ${#config_files[@]} -gt 0 ]; then
-  for f in "${config_files[@]}"; do
-    if git ls-files --error-unmatch -- "$f" >/dev/null 2>&1 || git cat-file -e "$base:$f" 2>/dev/null; then
-      git --literal-pathspecs diff -U5 "$base" -- "$f" >> "$out/config.diff"
-    elif [ -f "$f" ]; then
-      git diff --no-index -U5 -- /dev/null "$f" >> "$out/config.diff" || true
-    fi
-  done
-fi
-if [ "$(wc -c < "$out/config.diff")" -gt 80000 ]; then
-  head -c 80000 "$out/config.diff" > "$out/config.tmp"
-  printf '\n... config diff truncated at 80,000 characters; read the rest with git diff\n' >> "$out/config.tmp"
-  mv "$out/config.tmp" "$out/config.diff"
-fi
+is_config() {
+  case "${1##*/}" in
+    *.lock | *lock.json | *-lock.yaml | *-lock.yml) return 1 ;;
+    *.yaml | *.yml | *.json | *.tpl) return 0 ;;
+  esac
+  return 1
+}
 
+tracked=()
+while IFS= read -r -d '' f; do
+  is_config "$f" && tracked+=("$f")
+done < <(git diff --no-renames --name-only -z "$base")
+untracked=()
+while IFS= read -r -d '' f; do
+  is_config "$f" && untracked+=("$f")
+done < <(git ls-files --others --exclude-standard -z)
+: > "$out/config.diff"
+if [ ${#tracked[@]} -gt 0 ]; then
+  git -c core.quotePath=false --literal-pathspecs diff -M -U5 "$base" -- "${tracked[@]}" >> "$out/config.diff"
+fi
+if [ ${#untracked[@]} -gt 0 ]; then
+  for f in "${untracked[@]}"; do
+    git -c core.quotePath=false diff --no-index -U5 -- /dev/null "$f" >> "$out/config.diff" || true
+  done
+fi
+cap() {  # cap <file> <chars> <what>
+  if [ "$(wc -c < "$1")" -gt "$2" ]; then
+    head -c "$2" "$1" > "$1.tmp"
+    printf '\n... %s truncated at %s characters\n' "$3" "$2" >> "$1.tmp"
+    mv "$1.tmp" "$1"
+  fi
+}
+cap "$out/config.diff" 80000 "config diff; read the rest with git diff"
+
+# gh can stall on a slow network; macOS has no timeout(1), perl's alarm does the same.
+gh_quiet() {
+  GH_PROMPT_DISABLED=1 perl -e 'alarm 15; exec @ARGV' gh "$@" 2>/dev/null || true
+}
 {
   pr=""
-  if command -v gh >/dev/null; then
+  if command -v gh >/dev/null && command -v perl >/dev/null; then
     if [ -n "${DEEPREVIEW_PR:-}" ]; then
-      pr=$(GH_PROMPT_DISABLED=1 gh pr view "$DEEPREVIEW_PR" --json title,body --template '# {{.title}}{{"\n\n"}}{{.body}}' 2>/dev/null || true)
+      pr=$(gh_quiet pr view "$DEEPREVIEW_PR" --json title,body --template '# {{.title}}{{"\n\n"}}{{.body}}')
     elif git symbolic-ref -q HEAD >/dev/null; then
-      pr=$(GH_PROMPT_DISABLED=1 gh pr view --json title,body --template '# {{.title}}{{"\n\n"}}{{.body}}' 2>/dev/null || true)
+      pr=$(gh_quiet pr view --json title,body,state --template '{{if eq .state "OPEN"}}# {{.title}}{{"\n\n"}}{{.body}}{{end}}')
     fi
   fi
   if [ -n "$pr" ]; then
@@ -109,7 +122,8 @@ fi
   fi
   echo "## Commit messages"
   echo
-  git log --reverse --format='- %s%n%w(0,2,2)%b' "$base..HEAD"
+  git log --reverse --max-count=50 --format='- %s%n%w(0,2,2)%b' "$base..HEAD"
 } > "$out/intent.md"
+cap "$out/intent.md" 20000 "intent"
 
 echo "$out"
