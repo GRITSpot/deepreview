@@ -133,6 +133,9 @@ with these passes in place of 1–4, reading <OUT>/config.diff and the files aro
    that can never fire or fire on everything, routes that send to the wrong receiver,
    resource limits, query cost (time ranges, cardinality), immutable fields and selectors.
 3. WHAT IS LEFT BEHIND. Removed or renamed things that something else still references.
+Read charts and templates from the repository. Render with `helm template` only when the
+chart is already in the repository or the local cache; skip rendering when it would need
+a download or a registry login.
 ```
 
 ## 3. Verify
