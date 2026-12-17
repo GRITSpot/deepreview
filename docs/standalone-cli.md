@@ -1,0 +1,82 @@
+# Standalone CLI and CI
+
+`deepreview.py` can do the whole review itself through the Anthropic API. Use this for CI,
+or from editors and agents other than Claude Code.
+
+## Setup
+
+```bash
+~/tools/deepreview/install.sh --api
+```
+
+```bash
+export ANTHROPIC_API_KEY=...
+```
+
+## Run
+
+```bash
+~/tools/deepreview/.venv/bin/python ~/tools/deepreview/deepreview.py --dry-run -v
+```
+
+Free: shows the context found and a cost estimate.
+
+```bash
+~/tools/deepreview/.venv/bin/python ~/tools/deepreview/deepreview.py --out review.md --json findings.json
+```
+
+Reviews the current branch and uncommitted changes against the merge-base with
+`origin/main` (or `origin/master`, `main`, `master`). It exits with code `2` when it
+finds a high-severity bug, so it can gate a pre-push hook or a CI job.
+
+## Options
+
+| flag | default | notes |
+|---|---|---|
+| `--base` | merge-base with `origin/main` | any ref |
+| `--committed-only` | off | ignore uncommitted changes; diffs `base...HEAD` (CI mode) |
+| `--model` | `claude-sonnet-5-5` | reviewers and diagram; env `DEEPREVIEW_MODEL` |
+| `--verify-model` | `claude-sonnet-5-5` | `claude-opus-5-5` gives fewer false alarms; env `DEEPREVIEW_VERIFY_MODEL` |
+| `--lenses` | all 4 | `correctness,contracts,state_security,consistency`; fewer is cheaper |
+| `--max-tool-turns` | 4 | how far each reviewer may search |
+| `--min-confidence` | 70 | cutoff after verification |
+| `--rules` | `REVIEW_RULES.md` | team rules file, read from the repository root |
+| `--exclude` | | extra glob to skip, repeatable |
+| `--force-diagram` / `--no-diagram` | auto | a Mermaid diagram is added for complex changes |
+| `--out`, `--json` | stdout | report and findings files |
+| `--post <PR>` | | post the report as a PR comment with `gh` |
+| `--dry-run`, `--show-context` | | no API calls; print stats, estimate, and optionally the context |
+
+## Cost (Sonnet 5.5 list prices)
+
+| PR size | context | estimated cost | wall time |
+|---|---|---|---|
+| small (1–3 functions) | 2–12k tokens | $0.20–0.25 | 2–3 min |
+| medium (5–15 functions) | 20–50k tokens | $0.30–0.50 | 3–4 min |
+| large (context capped at ~45k) | | $0.50–0.80 | 4–5 min |
+
+Prices are in `PRICES` at the top of `deepreview.py`; `--dry-run` uses them for the estimate.
+
+## GitHub Action
+
+`integrations/github/deepreview.yml` reviews every non-draft PR and posts the report as a
+comment. To use it in a repository:
+
+1. copy the workflow to `.github/workflows/deepreview.yml`;
+2. make `deepreview.py` available to the job, e.g. copy it to `tools/deepreview.py` or
+   check this repository out in a step;
+3. add an `ANTHROPIC_API_KEY` repository secret.
+
+## Slash command with an API key
+
+`integrations/claude-code-api-key/deep-review.md` is a Claude Code slash command that runs
+the CLI and then fixes the confirmed findings. Copy it to `~/.claude/commands/` only if
+you have an API key; otherwise use the skill.
+
+## Tests
+
+```bash
+~/tools/deepreview/.venv/bin/python tests/mock_run.py
+```
+
+Runs the whole pipeline on a small generated repository against a fake API client.
