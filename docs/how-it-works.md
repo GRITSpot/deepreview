@@ -61,8 +61,9 @@ about 45k tokens; functions that don't fit are named so the reviewer can read th
 
 ## 4. Review
 
-The skill runs one reviewer (two when more than 15 functions changed, split by files) and
-gives it four passes in order:
+The skill runs one reviewer (two when more than 15 functions changed, split by files). It
+first checks the change against what it says it does (PR description, commit messages):
+a promise the code doesn't keep is a bug. Then four passes in order:
 
 1. **Contracts & callers**: old vs new signature, return values, errors and side effects,
    then every caller and callee. Includes event names, assigns and payload shapes that
@@ -77,6 +78,10 @@ candidates as JSON, each with the evidence lines.
 
 The standalone CLI runs the same four concerns as four API calls ("lenses") sharing a
 prompt-cached context: the first one writes the cache, the other three then run in parallel.
+
+When only config changed (YAML, Helm, JSON), there are no functions to graph. The skill
+then runs one reviewer on `config.diff` that checks who reads each changed key, what the
+change does at runtime (alerts, routes, selectors, zero values), and what is left behind.
 
 ## 5. Verify
 

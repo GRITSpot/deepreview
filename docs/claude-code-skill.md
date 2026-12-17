@@ -12,10 +12,13 @@ does not trigger it. If you want it in a pre-push routine, name it there.
 
 ## Steps
 
-1. `skill/context.sh [base]` writes three files to a temporary folder:
+1. `skill/context.sh [base]` writes these files to a temporary folder:
    - `context.md`: the diff and every changed function with callers, callees and similar code;
    - `stats.txt`: one line per changed function with what was found;
-   - `changed-files.txt`: every changed file, including the types deepreview skips.
+   - `changed-files.txt`: every changed file, including the types deepreview skips;
+   - `config.diff`: the diff of changed YAML, JSON, TOML and Helm files;
+   - `intent.md`: the PR title and description (when `gh` finds a PR for the branch, or
+     `DEEPREVIEW_PR=<n>` names one) and the commit messages.
 2. One `general-purpose` subagent reviews (two above 15 changed functions).
 3. If there are candidates, one more subagent verifies them.
 4. Claude writes the report; in diagram mode it draws the flow first.

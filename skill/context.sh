@@ -6,6 +6,8 @@
 #   context.md        diff + changed functions with callers, callees, similar code
 #   stats.txt         what was found per function
 #   changed-files.txt every changed file, including types deepreview skips
+#   config.diff       the diff of changed config files (YAML, JSON, TOML, Helm templates), which context.md leaves out
+#   intent.md         what the change says it does: the PR title and description if gh finds one, and the commit messages
 set -euo pipefail
 
 # The installer symlinks the skill folder into ~/.claude/skills, so resolve the link to find the checkout.
@@ -64,4 +66,50 @@ mv "$out/stats.tmp" "$out/stats.txt"
   git -c core.quotePath=false diff --name-status "$base"
   git -c core.quotePath=false ls-files --others --exclude-standard | sed 's/^/??	/'
 } > "$out/changed-files.txt"
+
+config_globs=('*.yaml' '*.yml' '*.json' '*.toml' '*.tpl' '*.tf' '*.ini' '*.conf' '*.properties')
+config_files=()
+while IFS= read -r f; do
+  case "$f" in *lock*) continue ;; esac
+  for g in "${config_globs[@]}"; do
+    # shellcheck disable=SC2254
+    case "$f" in $g) config_files+=("$f"); break ;; esac
+  done
+done < <(git -c core.quotePath=false diff --name-only "$base"; git -c core.quotePath=false ls-files --others --exclude-standard)
+: > "$out/config.diff"
+if [ ${#config_files[@]} -gt 0 ]; then
+  for f in "${config_files[@]}"; do
+    if git ls-files --error-unmatch -- "$f" >/dev/null 2>&1 || git cat-file -e "$base:$f" 2>/dev/null; then
+      git --literal-pathspecs diff -U5 "$base" -- "$f" >> "$out/config.diff"
+    elif [ -f "$f" ]; then
+      git diff --no-index -U5 -- /dev/null "$f" >> "$out/config.diff" || true
+    fi
+  done
+fi
+if [ "$(wc -c < "$out/config.diff")" -gt 80000 ]; then
+  head -c 80000 "$out/config.diff" > "$out/config.tmp"
+  printf '\n... config diff truncated at 80,000 characters; read the rest with git diff\n' >> "$out/config.tmp"
+  mv "$out/config.tmp" "$out/config.diff"
+fi
+
+{
+  pr=""
+  if command -v gh >/dev/null; then
+    if [ -n "${DEEPREVIEW_PR:-}" ]; then
+      pr=$(GH_PROMPT_DISABLED=1 gh pr view "$DEEPREVIEW_PR" --json title,body --template '# {{.title}}{{"\n\n"}}{{.body}}' 2>/dev/null || true)
+    elif git symbolic-ref -q HEAD >/dev/null; then
+      pr=$(GH_PROMPT_DISABLED=1 gh pr view --json title,body --template '# {{.title}}{{"\n\n"}}{{.body}}' 2>/dev/null || true)
+    fi
+  fi
+  if [ -n "$pr" ]; then
+    echo "## Pull request"
+    echo
+    echo "$pr"
+    echo
+  fi
+  echo "## Commit messages"
+  echo
+  git log --reverse --format='- %s%n%w(0,2,2)%b' "$base..HEAD"
+} > "$out/intent.md"
+
 echo "$out"

@@ -23,22 +23,23 @@ Run from inside the repo (a worktree is fine):
 ~/.claude/skills/deepreview/context.sh <base-ref> # if the user named a base or the PR targets another branch
 ```
 
-It prints a folder `$OUT`. Read `$OUT/stats.txt` and `$OUT/changed-files.txt`.
+It prints a folder `$OUT`. Read `$OUT/stats.txt`, `$OUT/changed-files.txt` and `$OUT/intent.md`.
+For a PR that isn't checked out on its branch, pass its number: `DEEPREVIEW_PR=<n> context.sh <base>`.
 
 - If `context.sh` exits non-zero, show the user its error output and stop.
-- If `$OUT/context.md` says `No reviewable changes.`, tell the user, list any skipped files
-  from `changed-files.txt`, and stop.
-- deepreview leaves `*.md`, `*.json`, `*.yaml`, `*.yml`, lock files and images out of
-  `context.md` entirely, and gives no caller context for code outside functions (ExUnit
-  `test` blocks, `.heex` templates, config). Note those files from `changed-files.txt`: the
-  reviewer reads the skipped ones with `git diff <base> -- <file>` where they matter
-  (config, workflows, Helm values, specs).
+- `context.md` leaves out `*.md`, `*.json`, `*.yaml`, `*.yml`, lock files and images, and
+  gives no caller context for code outside functions (ExUnit `test` blocks, `.heex`
+  templates). The diff of changed config files (YAML, JSON, TOML, Helm templates) is in
+  `$OUT/config.diff`.
+- If `context.md` says `No reviewable changes.` and `config.diff` is empty, tell the user
+  and stop. If `config.diff` has content, run one reviewer in **config mode** (below).
 
 Count the changed functions in `stats.txt` (the indented lines). Up to 15: one reviewer.
 More than 15: two reviewers, each given half of the changed files (keep a module and its
 test in the same half), each still told about the other half's files.
 
 Tell the user in one line: base, number of files, changed functions, and how many reviewers.
+Also give one line of what `intent.md` says the change is for.
 
 ## 2. Review
 
@@ -51,17 +52,18 @@ Your ONLY goal is to find REAL BUGS: behaviour that is wrong, will crash, corrup
 breaks a caller, or is a security problem. Do NOT comment on style, naming, formatting,
 docs, or speculative "consider adding tests". Do not edit any file.
 
-Read <OUT>/context.md first. It holds the diff (against <base>), each changed function,
-its callers, its callees and similar functions from elsewhere in the codebase.
+Read <OUT>/intent.md first: what the change says it does (PR title and description, commit
+messages). Then <OUT>/context.md: the diff (against <base>), each changed function, its
+callers, its callees and similar functions from elsewhere in the codebase. Then
+<OUT>/config.diff if it is not empty: changed YAML, JSON, Helm and other config.
 Callers are matched by name: for common callback names (handle_event, handle_info,
 handle_call, mount, render, call, run) the listed callers are mostly unrelated modules;
 ignore those.
 If the repo has a spec or design doc for this change among the changed files, read it for
 intent, and do not report a limit it explicitly accepts.
 Changed files: <contents of changed-files.txt>
-Files of skipped types (md, json, yaml, lock files) are not in context.md; read their
-diff with `git diff <base> -- <file>` (or the file itself if it is untracked, `??`) when
-they can affect behaviour.
+Markdown and lock files are in neither; read their diff with `git diff <base> -- <file>`
+when they can affect behaviour.
 <when splitting: Focus on these files: <your half>. The others are reviewed separately;
 read them only where your files interact with them.>
 
@@ -69,8 +71,12 @@ Use Grep, Glob and Read for more context, but stop exploring a path once it is c
 fine: depth on the risky parts beats breadth. Bugs that span files are the most valuable
 and the easiest to miss.
 
-Work through these four passes in order, briefly, and keep a candidate only if you can
+Work through these five passes in order, briefly, and keep a candidate only if you can
 point to the lines that prove it:
+
+0. INTENT. For each thing intent.md says the change does or fixes, check the code does it,
+   completely and on every path it names (for example "runs on either runner", "pins the
+   image", "all 17 metrics"). A promise that is missing, partial or contradicted is a bug.
 
 1. CONTRACTS & CALLERS (most important). For every changed function compare OLD vs NEW:
    signature, return shape and values, errors, side effects, units, ordering, defaults.
@@ -111,6 +117,24 @@ then edges, one per line: <from id> -> <to id> [| <branch label, max 2 words>]
 Use real product terms in titles and code names only in subtitles.
 ```
 
+### Config mode
+
+When only config changed (`No reviewable changes.` with a non-empty `config.diff`), start one
+`general-purpose` subagent with the same header, intent pass and JSON format as above, but
+with these passes in place of 1–4, reading <OUT>/config.diff and the files around it:
+
+```
+1. WHO READS IT. For every changed key, value, label, rule or template, grep for what
+   consumes it: templates that read `.Values`, other charts, Alertmanager routes and
+   receivers, Prometheus or Loki rules, Argo CD apps, CI workflows, application code.
+   Check each consumer still gets what it expects (names, types, labels, units).
+2. WHAT IT DOES AT RUNTIME. Trace the change with concrete values: zero and empty values,
+   defaults that `{{ if }}` treats as false, label matchers that no longer match, alerts
+   that can never fire or fire on everything, routes that send to the wrong receiver,
+   resource limits, query cost (time ranges, cardinality), immutable fields and selectors.
+3. WHAT IS LEFT BEHIND. Removed or renamed things that something else still references.
+```
+
 ## 3. Verify
 
 If the reviewer(s) found nothing, skip this step.
@@ -120,7 +144,8 @@ Otherwise number all candidates with `"id"` from 0 and start ONE `general-purpos
 ```
 You are the verification step of a code review of the repository at <repo root>.
 Reviewers proposed candidate bugs. For EACH candidate, check it against the actual code
-(read <OUT>/context.md, and use Grep/Read only as far as needed to confirm or reject).
+(read <OUT>/intent.md, <OUT>/context.md and <OUT>/config.diff, and use Grep/Read only as
+far as needed to confirm or reject).
 Reject it if: the code already handles it, the scenario is impossible, it's about style,
 it's speculative, the evidence is wrong, or a spec/design doc for this change explicitly
 accepts it. Merge duplicates. Be strict but fair: a confirmed real bug is worth a lot; a
