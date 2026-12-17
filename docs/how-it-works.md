@@ -26,7 +26,8 @@ Python, TypeScript/JavaScript, Go, Ruby, Java, Rust and more. Files without a qu
 example `.heex` templates) appear only in the diff.
 
 Skipped by default: lock files, minified and generated files, `dist/`, `build/`,
-`vendor/` and `node_modules/` at the repository root, `*.md`, `*.json`, `*.yaml`, `*.yml`.
+`vendor/` and `node_modules/` at the repository root, `*.md`, `*.json`, `*.yaml`, `*.yml`,
+and likely secrets (`.env*`, `*.pem`, `*.key`, `*.p12`).
 The skill also skips images, audio and fonts. Skipped files are left out of the context
 entirely, diff included; the skill lists them in `changed-files.txt` and the reviewer
 reads their diff with git when they matter.
@@ -36,8 +37,9 @@ reads their diff with git when they matter.
 The base is the merge-base of your branch with the default branch (the first of
 `origin/HEAD`, `origin/main`, `origin/master`, `main`, `master` that exists), so commits
 that landed on main after you branched are not reviewed. A base you name is also turned
-into a merge-base. Uncommitted and untracked files are included; deleted files appear in
-the diff and are listed as deleted.
+into a merge-base. Uncommitted and untracked files are included (an untracked file over 200 KB is named but
+not inlined); deleted files appear in the diff and are listed as deleted. In a shallow
+clone without the merge-base, the diff falls back to the base itself, with a warning.
 
 Each changed line range is mapped to the innermost definition that contains it. Changes
 outside any definition become "loose hunks".

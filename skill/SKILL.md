@@ -60,7 +60,8 @@ If the repo has a spec or design doc for this change among the changed files, re
 intent, and do not report a limit it explicitly accepts.
 Changed files: <contents of changed-files.txt>
 Files of skipped types (md, json, yaml, lock files) are not in context.md; read their
-diff with `git diff <base> -- <file>` when they can affect behaviour.
+diff with `git diff <base> -- <file>` (or the file itself if it is untracked, `??`) when
+they can affect behaviour.
 <when splitting: Focus on these files: <your half>. The others are reviewed separately;
 read them only where your files interact with them.>
 

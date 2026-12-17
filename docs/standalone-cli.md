@@ -9,7 +9,8 @@ or from editors and agents other than Claude Code.
 ~/tools/deepreview/install.sh --api
 ```
 
-This also installs `ripgrep`, which the reviewers' grep tool uses.
+This also installs `ripgrep` with Homebrew, which the reviewers' grep tool uses; on Linux,
+install it first (`apt-get install ripgrep`).
 
 ```bash
 export ANTHROPIC_API_KEY=...
@@ -30,8 +31,9 @@ Free: shows the context found and a cost estimate.
 Reviews the current branch and uncommitted changes against the merge-base with the
 first of `origin/HEAD`, `origin/main`, `origin/master`, `main`, `master`. It exits with
 code `2` when it finds a high-severity bug, so it can gate a pre-push hook or a CI job.
-If the verifier's answer can't be read, the report lists the unverified candidates
-instead of a clean result.
+If the verifier fails or its answer can't be read, the report lists the unverified
+candidates instead of a clean result, and it names any review lens that failed. With no
+reviewable changes it still writes `--out` and `--json`, so an old report is never left in place.
 
 ## Options
 

@@ -38,5 +38,5 @@ Expected: these are matched by name across every module. The reviewer is told to
 Install ripgrep (`brew install ripgrep`, or `apt-get install ripgrep`).
 
 **Indexing is slow on the first run.**
-The first run parses every tracked file; later runs only re-parse files whose mtime
+The first run parses every file (tracked, and untracked ones that aren't gitignored); later runs only re-parse files whose mtime
 changed. Delete `.deepreview/` in the repository to rebuild the cache.

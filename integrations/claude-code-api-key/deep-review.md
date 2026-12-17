@@ -4,7 +4,7 @@ allowed-tools: Bash(*/.venv/bin/python:*), Bash(git:*), Read, Grep, Glob, Edit
 ---
 Run the deep reviewer on the current changes:
 
-!`"${DEEPREVIEW_HOME:-$HOME/tools/deepreview}/.venv/bin/python" -I "${DEEPREVIEW_HOME:-$HOME/tools/deepreview}/deepreview.py" --out /tmp/deepreview.md --json /tmp/deepreview.json -v; echo "exit=$?"`
+!`rm -f /tmp/deepreview.md /tmp/deepreview.json; "${DEEPREVIEW_HOME:-$HOME/tools/deepreview}/.venv/bin/python" -I "${DEEPREVIEW_HOME:-$HOME/tools/deepreview}/deepreview.py" --out /tmp/deepreview.md --json /tmp/deepreview.json -v; echo "exit=$?"`
 
 Then read /tmp/deepreview.md and /tmp/deepreview.json.
 

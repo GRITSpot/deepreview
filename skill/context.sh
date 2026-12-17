@@ -37,9 +37,13 @@ else
     origin/*) GIT_TERMINAL_PROMPT=0 git fetch -q origin "${ref#origin/}" 2>/dev/null || true ;;
   esac
 fi
-if ! base=$(git merge-base "$ref" HEAD 2>/dev/null); then
-  echo "deepreview: $ref has no common history with HEAD (unknown ref or shallow clone)" >&2
+if ! git rev-parse --verify -q "$ref^{commit}" >/dev/null; then
+  echo "deepreview: unknown ref $ref" >&2
   exit 1
+fi
+if ! base=$(git merge-base "$ref" HEAD 2>/dev/null); then
+  echo "deepreview: no merge-base between $ref and HEAD (shallow clone?); diffing against $ref itself" >&2
+  base=$(git rev-parse "$ref^{commit}")
 fi
 
 out=$(mktemp -d "${TMPDIR:-/tmp}/deepreview.XXXXXX")
@@ -53,6 +57,8 @@ if ! "$DR/.venv/bin/python" -I "$DR/deepreview.py" --base "$base" --dry-run --sh
   cat "$out/stats.txt" >&2
   exit 1
 fi
+grep -v -e '^context ≈' -e '^estimated ' "$out/stats.txt" > "$out/stats.tmp" || true
+mv "$out/stats.tmp" "$out/stats.txt"
 {
   echo "base: $base ($ref, $(git log -1 --format='%h %s' "$base"))"
   git -c core.quotePath=false diff --name-status "$base"

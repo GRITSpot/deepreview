@@ -12,7 +12,7 @@ Pipeline
   7. report   : markdown (+ JSON), optional PR comment, token/cost table
 
 Usage
-  python deepreview.py                       # review current branch vs origin/main (incl. uncommitted)
+  python deepreview.py                       # review current branch vs its merge-base with the default branch
   python deepreview.py --base main --out review.md
   python deepreview.py --dry-run             # no LLM calls: shows context + token/cost estimate
   python deepreview.py --post 123            # post the report as a comment on PR #123 (needs gh)
@@ -51,7 +51,9 @@ PRICES = {
 DEFAULT_EXCLUDES = [
     "*.lock", "*lock.json", "*.min.js", "*.map", "*.snap", "*.svg", "*.pb.go", "*_pb2.py",
     "*.generated.*", "dist/*", "build/*", "vendor/*", "node_modules/*", "*.md", "*.json", "*.yaml", "*.yml",
+    ".env*", "*/.env*", "*.pem", "*.key", "*.p12",
 ]
+MAX_UNTRACKED_BYTES = 200_000
 
 LENSES = {
     "correctness": (
@@ -85,18 +87,20 @@ LENSES = {
 
 
 def sh(args: list[str], cwd: str | None = None, check: bool = True) -> str:
-    r = subprocess.run(args, cwd=cwd, capture_output=True, text=True)
+    r = subprocess.run(args, cwd=cwd, capture_output=True, encoding="utf-8", errors="replace")
     if check and r.returncode != 0:
         raise RuntimeError(f"{' '.join(args)} failed: {r.stderr.strip()}")
     return r.stdout
 
 
-GIT_DIFF = ["git", "-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff",
+GIT_DIFF = ["git", "--literal-pathspecs", "-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff",
             "--src-prefix=a/", "--dst-prefix=b/"]
 
 
 def git_files(root: Path, *args: str) -> list[str]:
-    return [f for f in sh(["git", "ls-files", "-z", *args], cwd=str(root)).split("\0") if f]
+    out = subprocess.run(["git", "ls-files", "-z", *args], cwd=str(root), capture_output=True, check=True,
+                         encoding="utf-8", errors="surrogateescape").stdout
+    return [f for f in out.split("\0") if f]
 
 
 def est_tokens(text: str) -> int:
@@ -232,7 +236,10 @@ class Index:
             if entry and entry["sig"] == sig:
                 raw = entry["defs"]
             else:
-                raw = self._parse_file(f)
+                try:
+                    raw = self._parse_file(f)
+                except OSError:
+                    raw = []
                 parsed += 1
             new_cache[f] = {"sig": sig, "defs": raw}
             seen_defs: dict[tuple, Def] = {}
@@ -271,21 +278,27 @@ class Index:
 # ----------------------------------------------------------------------------- 2. diff
 
 
-def changed_ranges(root: Path, base: str, include_worktree: bool) -> dict[str, list[tuple[int, int]]]:
+def changed_ranges(root: Path, base: str, include_worktree: bool, excluded) -> dict[str, list[tuple[int, int]]]:
     rng = [base] if include_worktree else [f"{base}...HEAD"]
     out = sh([*GIT_DIFF, "-U0", *rng], cwd=str(root))
     files: dict[str, list[tuple[int, int]]] = {}
     cur = old = None
-    for line in out.splitlines():
-        if line.startswith("--- "):
+    in_header = False
+    for line in out.split("\n"):
+        if line.startswith("diff --git "):
+            in_header, cur, old = True, None, None
+        elif in_header and line.startswith("--- "):
             old = header_path(line[4:], "a/")
-        elif line.startswith("+++ "):
+        elif in_header and line.startswith("+++ "):
             cur = header_path(line[4:], "b/")
             if cur:
                 files.setdefault(cur, [])
             elif old:
                 files.setdefault(old, [])  # deleted file: no new lines, still part of the change
-        elif line.startswith("@@") and cur:
+        elif line.startswith("@@"):
+            in_header = False
+            if not cur:
+                continue
             m = re.search(r"\+(\d+)(?:,(\d+))?", line)
             if m:
                 s, n = int(m.group(1)), int(m.group(2) or 1)
@@ -293,7 +306,12 @@ def changed_ranges(root: Path, base: str, include_worktree: bool) -> dict[str, l
     # untracked new files count as fully changed when reviewing the worktree
     if include_worktree:
         for f in git_files(root, "--others", "--exclude-standard"):
-            n = len((root / f).read_text(errors="replace").splitlines()) if (root / f).is_file() else 0
+            if excluded(f):
+                continue
+            try:
+                n = len((root / f).read_text(errors="replace").splitlines()) if (root / f).is_file() else 0
+            except OSError:
+                continue
             files[f] = [(1, max(n, 1))]
     return files
 
@@ -313,7 +331,15 @@ def full_diff(root: Path, base: str, include_worktree: bool, files: list[str]) -
     if include_worktree:
         untracked = set(git_files(root, "--others", "--exclude-standard"))
         for f in files:
-            if f in untracked:
+            if f not in untracked:
+                continue
+            try:
+                size = (root / f).stat().st_size
+            except OSError:
+                continue
+            if size > MAX_UNTRACKED_BYTES:
+                out += f"\n(new untracked file {f}: {size:,} bytes, too large to include; read it with the tools)\n"
+            else:
                 out += sh([*GIT_DIFF, "--no-index", "--", "/dev/null", f], cwd=str(root), check=False)
     return out
 
@@ -514,7 +540,7 @@ def retryable(ex: Exception) -> bool:
 def confidence(item: dict) -> int:
     try:
         return int(float(str(item.get("confidence", 0)).rstrip("%")))
-    except ValueError:
+    except (TypeError, ValueError):
         return 0
 
 
@@ -635,11 +661,11 @@ def review(args, root: Path, context: str, usage: Usage, complex_change: bool) -
     candidates: list[dict] = []
     # first lens alone so it writes the prompt cache; the rest then read it (~95% cheaper input)
     first, rest = lenses[0], lenses[1:]
-    failed = 0
+    failed: list[str] = []
     try:
         candidates += run_lens(first)
     except Exception as e:
-        failed += 1
+        failed.append(first)
         print(f"[review] lens {first} failed: {e}", file=sys.stderr)
     with cf.ThreadPoolExecutor(max_workers=6) as ex:
         futs = {ex.submit(run_lens, l): l for l in rest}
@@ -648,15 +674,16 @@ def review(args, root: Path, context: str, usage: Usage, complex_change: bool) -
             try:
                 candidates += f.result()
             except Exception as e:
-                failed += 1
+                failed.append(name)
                 print(f"[review] lens {name} failed: {e}", file=sys.stderr)
         try:
             diagram = dfut.result() if dfut else ""
         except Exception as e:
             print(f"[review] diagram failed: {e}", file=sys.stderr)
             diagram = ""
-    if failed == len(lenses):
+    if len(failed) == len(lenses):
         sys.exit("every review lens failed; see the errors above")
+    args.failed_lenses = failed
     if args.verbose:
         print(f"[review] {len(candidates)} candidate findings from {len(lenses)} lenses in {time.time() - t0:.0f}s",
               file=sys.stderr)
@@ -665,13 +692,18 @@ def review(args, root: Path, context: str, usage: Usage, complex_change: bool) -
     for i, c in enumerate(candidates):
         c["id"] = i
     task = ("Candidate findings:\n```json\n" + json.dumps(candidates, indent=1) + "\n```\n\n" + VERIFY_FORMAT)
-    out = llm.agent(args.verify_model, SYSTEM_VERIFY, context, task, max_tokens=6000)
-    kept = extract_json(out)
+    try:
+        kept = extract_json(llm.agent(args.verify_model, SYSTEM_VERIFY, context, task, max_tokens=6000))
+    except Exception as e:
+        print(f"[verify] failed: {e}", file=sys.stderr)
+        kept = None
     if not isinstance(kept, list):
-        print("[verify] could not read the verifier's answer; reporting the unverified candidates", file=sys.stderr)
-        kept = [{**c, "confidence": "unverified"} for c in candidates]
+        print("[verify] no usable verifier answer; reporting the unverified candidates", file=sys.stderr)
+        kept = [{**c, "confidence": None, "unverified": True} for c in candidates]
     else:
-        kept = [k for k in kept if isinstance(k, dict) and confidence(k) >= args.min_confidence]
+        by_id = {c["id"]: c for c in candidates}
+        kept = [{**by_id.get(k.get("id"), {}), **k} for k in kept
+                if isinstance(k, dict) and confidence(k) >= args.min_confidence]
     sev = {"high": 0, "medium": 1, "low": 2}
     kept.sort(key=lambda k: (sev.get(k.get("severity"), 3), -confidence(k)))
     if args.verbose:
@@ -682,16 +714,24 @@ def review(args, root: Path, context: str, usage: Usage, complex_change: bool) -
 # ----------------------------------------------------------------------------- 7. report
 
 
-def render_report(findings: list[dict], diagram: str, units: list[Unit], usage: Usage | None, elapsed: float) -> str:
+def render_report(findings: list[dict], diagram: str, units: list[Unit], usage: Usage | None, elapsed: float,
+                  failed_lenses: list[str] = ()) -> str:
     icon = {"high": "🔴", "medium": "🟠", "low": "🟡"}
     out = ["## 🔎 deepreview", ""]
     out.append(f"Reviewed {len(units)} changed function(s) with callers, callees and similar code as context.")
     out.append("")
+    if failed_lenses:
+        out.append(f"⚠️ These review lenses failed and found nothing: {', '.join(failed_lenses)}.")
+        out.append("")
+    if findings and findings[0].get("unverified"):
+        out.append("⚠️ The verifier gave no usable answer; these are the reviewers' unverified candidates.")
+        out.append("")
     if not findings:
         out.append("✅ No confirmed bugs found.")
     for f in findings:
         out.append(f"### {icon.get(f.get('severity'), '⚪')} {f.get('title', '')}")
-        out.append(f"`{f.get('file')}:{f.get('line')}` · {f.get('severity')} · confidence {f.get('confidence')}")
+        conf = "unverified" if f.get("unverified") else f"confidence {f.get('confidence')}"
+        out.append(f"`{f.get('file')}:{f.get('line')}` · {f.get('severity')} · {conf}")
         out.append("")
         out.append(str(f.get("explanation", "")))
         if f.get("fix"):
@@ -765,16 +805,24 @@ def main():
         try:
             base = sh(["git", "merge-base", base, "HEAD"], cwd=str(root)).strip()
         except RuntimeError:
-            sys.exit(f"no merge-base between {base} and HEAD (shallow clone?); fetch more history or pass a commit")
+            print(f"[base] no merge-base between {base} and HEAD (shallow clone?); diffing against {base} itself, "
+                  "so its newer commits may show up as changes", file=sys.stderr)
     lenses = [l.strip() for l in args.lenses.split(",") if l.strip() in LENSES]
     if not lenses:
         sys.exit(f"--lenses: none of {args.lenses!r} is one of {', '.join(LENSES)}")
 
     idx = Index(root, DEFAULT_EXCLUDES + args.exclude, args.verbose).build()
-    ranges = changed_ranges(root, base, not args.committed_only)
+    try:
+        ranges = changed_ranges(root, base, not args.committed_only, idx.excluded)
+    except RuntimeError as e:
+        sys.exit(str(e))
     ranges = {f: r for f, r in ranges.items() if not idx.excluded(f)}
     if not ranges:
         print("No reviewable changes.")
+        if args.out:
+            Path(args.out).write_text("## 🔎 deepreview\n\nNo reviewable changes.\n")
+        if args.json:
+            Path(args.json).write_text("[]")
         return
     units, loose = build_units(idx, ranges)
     rules_path = root / args.rules
@@ -799,7 +847,7 @@ def main():
 
     usage = Usage()
     findings, diagram = review(args, root, context, usage, complex_change)
-    report = render_report(findings, diagram, units, usage, time.time() - t0)
+    report = render_report(findings, diagram, units, usage, time.time() - t0, getattr(args, "failed_lenses", []))
     if args.out:
         Path(args.out).write_text(report)
     else:
